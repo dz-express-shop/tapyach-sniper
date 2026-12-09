@@ -8,13 +8,17 @@ import time
 import random
 
 def log(message):
-    clean_msg = str(message).replace("\\", "/").replace('"', "'").replace("\r", " ").replace("\n", " ").strip()
-    if clean_msg:
-        print(clean_msg, flush=True)
+    print(message, flush=True)
 
 class StoreBot:
     def __init__(self, csv_file="data.csv"):
         self.csv_file = csv_file
+
+    def safe_log(self, message):
+        """Nettoie le message avant envoi vers server.py (SSE JSON safe)"""
+        clean_msg = str(message).replace("\\", "/").replace('"', "'").replace("\r", " ").replace("\n", " ").strip()
+        if clean_msg:
+            log(clean_msg)
 
     def get_random_proxy(self):
         try:
@@ -31,11 +35,9 @@ class StoreBot:
         return None
 
     def generate_valid_dz_phone(self):
-        """Génère TOUJOURS un numéro algérien valide de 10 chiffres exactement (05/06/07)"""
+        """Génère TOUJOURS un numéro algérien valide de 10 chiffres exactement"""
         prefixes = ["054", "055", "056", "065", "066", "067", "069", "077", "078", "079"]
-        prefix = random.choice(prefixes)            # 3 chiffres
-        rest = f"{random.randint(1000000, 9999999)}"  # 7 chiffres
-        return f"{prefix}{rest}"                    # 10 chiffres exact
+        return f"{random.choice(prefixes)}{random.randint(1000000, 9999999)}"
 
     def get_user_data(self, count):
         prenoms = [
@@ -66,7 +68,7 @@ class StoreBot:
             pass
 
     def select_variants_and_delivery(self, page):
-        """Sélectionne les vraies options/variantes et mode de livraison (Exclut Wilaya/Commune/Submit)"""
+        """Sélectionne offres, variantes texte, pastilles couleur/image et livraison"""
         js_code = r"""
         () => {
             const logs = [];
@@ -76,7 +78,8 @@ class StoreBot:
                 'تأكيد', 'أطلب', 'اطلب', 'شراء', 'إتمام', 'إرسال', 'احجز',
                 'commander', 'valider', 'acheter', 'submit', 'envoyer',
                 'إغلاق', 'close', 'بحث', 'search', 'كوبون', 'promo',
-                'الوصف', 'التقييمات', 'المراجعات', 'description', 'avis', 'reviews'
+                'الوصف', 'التقييمات', 'المراجعات', 'description', 'avis', 'reviews',
+                'توصيل عبر', 'كامل الجزائر', 'دفع مسبق', 'ضمان'
             ];
             const isVisible = (el) => {
                 if (!el) return false;
@@ -91,7 +94,7 @@ class StoreBot:
                 return badWords.some(w => t.includes(w));
             };
 
-            // 1. Radios (visibles ou cachés sr-only dans un label/card)
+            // 1. Radios (visibles ou cachés sr-only)
             const handledRadioNames = new Set();
             document.querySelectorAll('input[type="radio"]').forEach((rad, idx) => {
                 const name = rad.getAttribute('name') || ('rad_' + idx);
@@ -114,7 +117,7 @@ class StoreBot:
                 }
             });
 
-            // 2. Groupes d'options / offres / variantes cliquables (2 à 20 choix frères)
+            // 2. Groupes d'options texte / prix / livraison
             const parentGroups = new Map();
             const allNodes = document.querySelectorAll('button, [role="radio"], [role="option"], label, div, li');
             allNodes.forEach(el => {
@@ -143,7 +146,7 @@ class StoreBot:
 
             for (const [parent, items] of parentGroups.entries()) {
                 const validItems = items.filter(el => el.parentElement === parent);
-                if (validItems.length < 2 || validItems.length > 20) continue;
+                if (validItems.length < 2 || validItems.length > 25) continue;
 
                 const groupText = validItems.map(el => (el.innerText || '').toLowerCase()).join(' ');
                 const isDeliveryGroup = (
@@ -154,7 +157,7 @@ class StoreBot:
                 const prevText = ((parent.previousElementSibling && parent.previousElementSibling.innerText) || '').toLowerCase();
                 const hasPrice = groupText.includes('دج') || groupText.includes(' da') || groupText.includes('dzd');
                 const hasVariantHeader = [
-                    'خيار', 'عرض', 'لون', 'مقاس', 'حجم', 'الموديل', 'النوع', 'الباقة',
+                    'خيار', 'عرض', 'لون', 'ألوان', 'مقاس', 'حجم', 'الموديل', 'النوع', 'الباقة',
                     'option', 'offre', 'pack', 'taille', 'couleur', 'variante', 'modèle'
                 ].some(k => prevText.includes(k));
                 const shortChoices = validItems.every(el => (el.innerText || '').trim().length <= 75);
@@ -171,23 +174,169 @@ class StoreBot:
                     logs.push('Option ' + variantCount + ': ' + validItems[0].innerText.trim().slice(0, 40));
                 }
             }
+
+            // 3. Pastilles de couleur / variantes visuelles SANS texte (ex: ronds de couleur sous "اللون")
+            const colorHeaders = Array.from(document.querySelectorAll('label, p, span, h3, h4, div')).filter(el => {
+                if (!isVisible(el) || el.children.length > 2) return false;
+                const t = (el.innerText || '').trim().toLowerCase();
+                return t.length < 50 && ['اللون', 'الألوان', 'اختر اللون', 'لون', 'couleur', 'color', 'الخيار', 'اختر'].some(k => t.includes(k))
+                    && !['الولاية', 'البلدية', 'wilaya', 'commune'].some(b => t.includes(b));
+            });
+
+            for (const hdr of colorHeaders) {
+                const container = hdr.parentElement;
+                if (!container) continue;
+                const swatches = Array.from(container.querySelectorAll('button, [role="radio"], [class*="cursor-pointer"]')).filter(el => {
+                    if (!isVisible(el) || el === hdr) return false;
+                    const r = el.getBoundingClientRect();
+                    const t = (el.innerText || '').trim();
+                    if (t && badWords.some(w => t.toLowerCase().includes(w))) return false;
+                    return r.width >= 16 && r.width <= 120 && r.height >= 16 && r.height <= 90 && t.length <= 25;
+                });
+                if (swatches.length >= 2) {
+                    swatches[0].scrollIntoView({ block: 'center' });
+                    swatches[0].click();
+                    const lbl = (swatches[0].getAttribute('title') || swatches[0].getAttribute('aria-label') || swatches[0].innerText || 'Couleur/Swatch').trim();
+                    logs.push('Swatch: ' + lbl.slice(0, 35));
+                    break;
+                }
+            }
+
             return logs;
         }
         """
         try:
             picked = page.evaluate(js_code)
             for item in picked:
-                log(f"   🎯 [RADAR] {item}")
+                self.safe_log(f"   🎯 [RADAR] {item}")
             if picked:
                 time.sleep(0.6)
         except Exception:
             pass
 
+    def _pick_custom_dropdown(self, page, trigger_keywords, is_wilaya=True):
+        """Ouvre un menu déroulant React et clique UNIQUEMENT sur une NOUVELLE option apparue après le clic"""
+        js_mark_and_open = r"""
+        (keywords) => {
+            const isVisible = (el) => {
+                if (!el) return false;
+                const r = el.getBoundingClientRect();
+                const st = window.getComputedStyle(el);
+                return r.width > 20 && r.height > 15 && st.display !== 'none' && st.visibility !== 'hidden' && parseFloat(st.opacity) > 0;
+            };
+
+            // Marquer tous les éléments déjà visibles AVANT d'ouvrir le menu
+            document.querySelectorAll('*').forEach(el => {
+                if (isVisible(el)) el.setAttribute('data-sniper-old', '1');
+                else el.removeAttribute('data-sniper-old');
+            });
+
+            // Trouver le vrai bouton / combobox / input de Wilaya ou Commune
+            const candidates = Array.from(document.querySelectorAll('button, [role="combobox"], input, div[class*="cursor-pointer"], div[class*="select"]'));
+            let best = null;
+            for (const el of candidates) {
+                if (!isVisible(el)) continue;
+                if (el.closest('header, nav, footer')) continue;
+                const tag = el.tagName.toLowerCase();
+                if (tag === 'select') continue;
+                const txt = ((el.innerText || '') + ' ' + (el.getAttribute('placeholder') || '') + ' ' + (el.getAttribute('aria-label') || '')).trim().toLowerCase();
+                if (!txt || txt.length > 70) continue;
+                if (txt.includes('توصيل عبر') || txt.includes('تأكيد') || txt.includes('أطلب')) continue;
+                if (keywords.some(k => txt.includes(k))) {
+                    // Préférer un vrai bouton/combobox/input plutôt qu'un gros div
+                    const r = el.getBoundingClientRect();
+                    if (r.height <= 90) {
+                        best = el;
+                        if (tag === 'button' || tag === 'input' || el.getAttribute('role') === 'combobox') break;
+                    }
+                }
+            }
+            if (!best) return null;
+            best.scrollIntoView({ block: 'center' });
+            best.click();
+            return (best.innerText || best.getAttribute('placeholder') || 'trigger').trim().slice(0, 35);
+        }
+        """
+
+        js_pick_new_option = r"""
+        (isWilaya) => {
+            const isVisible = (el) => {
+                if (!el) return false;
+                const r = el.getBoundingClientRect();
+                const st = window.getComputedStyle(el);
+                return r.width > 15 && r.height > 12 && st.display !== 'none' && st.visibility !== 'hidden' && parseFloat(st.opacity) > 0;
+            };
+            const badOptionWords = [
+                'توصيل عبر', 'كامل الجزائر', 'لا دفع', 'دفع مسبق', 'اختر الولاية', 'اختر البلدية',
+                'choisir', 'select', 'بحث', 'search', 'تأكيد الطلب', 'يرجى'
+            ];
+            const wilayaHints = [
+                'أدرار', 'ادرار', 'الشلف', 'الأغواط', 'باتنة', 'بجاية', 'بسكرة', 'بشار', 'البليدة',
+                'البويرة', 'تلمسان', 'تيارت', 'تيزي', 'الجزائر', 'جيجل', 'سطيف', 'سعيدة', 'سكيكدة',
+                'عنابة', 'قالمة', 'قسنطينة', 'المدية', 'مستغانم', 'المسيلة', 'وهران', 'برج', 'بومرداس',
+                'alger', 'batna', 'oran', 'setif', 'blida', 'constantine', 'adrar', 'chlef', 'bejaia', 'annaba'
+            ];
+
+            // Chercher UNIQUEMENT les éléments nouvellement apparus OU dans un conteneur de listbox/popover
+            const allNew = Array.from(document.querySelectorAll('*')).filter(el => {
+                if (!isVisible(el)) return false;
+                const tag = el.tagName.toLowerCase();
+                if (['input', 'textarea', 'svg', 'path', 'script', 'style'].includes(tag)) return false;
+                const isNew = !el.hasAttribute('data-sniper-old');
+                const inListbox = Boolean(el.closest('[role="listbox"], [role="menu"], [data-radix-popper-content-wrapper], [data-headlessui-state="open"]'));
+                if (!isNew && !inListbox) return false;
+                // Doit être une option feuille (peu d'enfants)
+                if (el.children.length > 3) return false;
+                const txt = (el.innerText || '').trim();
+                if (txt.length < 2 || txt.length > 55) return false;
+                const low = txt.toLowerCase();
+                if (badOptionWords.some(b => low.includes(b))) return false;
+                return true;
+            });
+
+            // Priorité 1 (Wilaya): correspond à une vraie wilaya algérienne (ou préfixe 01..58)
+            if (isWilaya) {
+                const realWilaya = allNew.find(el => {
+                    const t = (el.innerText || '').trim().toLowerCase();
+                    return wilayaHints.some(w => t.includes(w)) || /^(0?[1-9]|[1-5][0-8])\s*[-–.]/.test(t);
+                });
+                if (realWilaya) {
+                    realWilaya.scrollIntoView({ block: 'center' });
+                    realWilaya.click();
+                    return realWilaya.innerText.trim().slice(0, 35);
+                }
+            }
+
+            // Priorité 2: première option réelle dans [role="option"] ou liste nouvellement ouverte
+            const roleOpt = allNew.find(el => el.getAttribute('role') === 'option' || el.tagName.toLowerCase() === 'li' || el.tagName.toLowerCase() === 'button');
+            const chosen = roleOpt || allNew[0];
+            if (chosen) {
+                chosen.scrollIntoView({ block: 'center' });
+                chosen.click();
+                return chosen.innerText.trim().slice(0, 35);
+            }
+            return null;
+        }
+        """
+
+        try:
+            opened = page.evaluate(js_mark_and_open, trigger_keywords)
+            if not opened:
+                return None
+            time.sleep(0.8)
+            picked = page.evaluate(js_pick_new_option, is_wilaya)
+            if picked:
+                time.sleep(1.4 if is_wilaya else 0.6)
+                return picked
+        except Exception:
+            pass
+        return None
+
     def handle_wilaya_commune(self, page):
-        """Gère les listes Wilaya & Commune (Native <select> OU Custom React Dropdowns) + Autres <select>"""
-        # A. Native <select>
-        selected_native = 0
-        for _ in range(3):
+        """Gère tous les <select> natifs (Wilaya, Commune, Variantes) + Custom React Dropdowns"""
+        # A. Tous les <select> natifs (vérifie selectedIndex == 0 OU texte placeholder)
+        selected_native = []
+        for _ in range(4):
             selects = page.locator("select")
             changed = False
             for j in range(selects.count()):
@@ -195,131 +344,84 @@ class StoreBot:
                     sel = selects.nth(j)
                     if not sel.is_visible():
                         continue
-                    current_val = sel.input_value()
-                    opt_count = sel.locator("option").count()
-                    if opt_count > 1 and (not current_val or current_val in ["", "0", "null"]):
-                        target_idx = 1
-                        if opt_count > 2 and sel.locator("option").nth(1).get_attribute("disabled") is not None:
-                            target_idx = 2
-                        sel.select_option(index=target_idx)
-                        self.trigger_framework_events(sel)
-                        selected_native += 1
-                        changed = True
-                        time.sleep(1.3)
+                    info = sel.evaluate("""s => {
+                        const idx = s.selectedIndex;
+                        const opt = idx >= 0 ? s.options[idx] : null;
+                        const txt = opt ? (opt.text || '').trim().toLowerCase() : '';
+                        const val = (s.value || '').trim().toLowerCase();
+                        const isPlaceholder = (
+                            idx <= 0 || !val || val === '0' || val === 'null' ||
+                            ['اختر', 'الولاية', 'البلدية', 'choisir', 'select', 'wilaya', 'commune', '--'].some(k => txt.includes(k))
+                        );
+                        return { count: s.options.length, isPlaceholder, currentIdx: idx };
+                    }""")
+                    if info["count"] > 1 and info["isPlaceholder"]:
+                        # Choisir la première option non-disabled après index 0
+                        chosen_text = sel.evaluate("""s => {
+                            for (let k = 1; k < s.options.length; k++) {
+                                const o = s.options[k];
+                                if (!o.disabled && o.value !== '') {
+                                    s.selectedIndex = k;
+                                    s.value = o.value;
+                                    s.dispatchEvent(new Event('input', { bubbles: true }));
+                                    s.dispatchEvent(new Event('change', { bubbles: true }));
+                                    return (o.text || o.value).trim().slice(0, 30);
+                                }
+                            }
+                            return null;
+                        }""")
+                        if chosen_text:
+                            selected_native.append(chosen_text)
+                            changed = True
+                            time.sleep(1.5)  # Laisser charger la liste suivante (ex: Communes)
                 except Exception:
                     pass
             if not changed:
                 break
 
-        if selected_native > 0:
-            log(f"   🌍 [RADAR] {selected_native} liste(s) native(s) sélectionnée(s).")
+        if selected_native:
+            self.safe_log(f"   🌍 [RADAR] Listes <select> choisies : {' -> '.join(selected_native)}")
+            return
 
-        # B. Custom React Dropdowns (Wilaya -> Commune)
-        chosen_w = None
-        chosen_c = None
-
-        wilaya_triggers = page.locator(
-            "button:has-text('الولاية'), button:has-text('Wilaya'), "
-            "[role='combobox']:has-text('الولاية'), [role='combobox']:has-text('Wilaya'), "
-            "input[placeholder*='الولاية' i], input[placeholder*='Wilaya' i]"
-        )
-        if wilaya_triggers.count() > 0 and wilaya_triggers.first.is_visible():
-            try:
-                wt = wilaya_triggers.first
-                wt.scroll_into_view_if_needed()
-                wt.click(force=True)
-                time.sleep(0.8)
-                w_options = page.locator("[role='option'], [role='listbox'] > *, ul li, div[class*='cursor-pointer']").filter(has_text="الجزائر")
-                if w_options.count() == 0:
-                    w_options = page.locator("[role='option'], [role='listbox'] > *")
-                for idx in range(w_options.count()):
-                    opt = w_options.nth(idx)
-                    if opt.is_visible():
-                        o_txt = (opt.inner_text() or "").strip()
-                        if 2 < len(o_txt) < 50 and "اختر" not in o_txt:
-                            opt.click(force=True)
-                            chosen_w = o_txt[:25]
-                            time.sleep(1.5)  # Attendre chargement des communes
-                            break
-            except Exception:
-                pass
-
-        commune_triggers = page.locator(
-            "button:has-text('البلدية'), button:has-text('Commune'), "
-            "[role='combobox']:has-text('البلدية'), [role='combobox']:has-text('Commune'), "
-            "input[placeholder*='البلدية' i], input[placeholder*='Commune' i]"
-        )
-        if commune_triggers.count() > 0 and commune_triggers.first.is_visible():
-            try:
-                ct = commune_triggers.first
-                ct.scroll_into_view_if_needed()
-                ct.click(force=True)
-                time.sleep(0.8)
-                c_options = page.locator("[role='option'], [role='listbox'] > *, ul li")
-                for idx in range(c_options.count()):
-                    opt = c_options.nth(idx)
-                    if opt.is_visible():
-                        o_txt = (opt.inner_text() or "").strip()
-                        if 2 < len(o_txt) < 50 and "البلدية" not in o_txt and "اختر" not in o_txt and "commune" not in o_txt.lower():
-                            opt.click(force=True)
-                            chosen_c = o_txt[:25]
-                            time.sleep(0.5)
-                            break
-            except Exception:
-                pass
+        # B. Custom React Dropdowns (Méthode DOM-Diff exacte)
+        chosen_w = self._pick_custom_dropdown(page, ["الولاية", "ولاية", "wilaya"], is_wilaya=True)
+        chosen_c = self._pick_custom_dropdown(page, ["البلدية", "بلدية", "commune"], is_wilaya=False)
 
         if chosen_w or chosen_c:
-            log(f"   🌍 [RADAR] Wilaya: '{chosen_w or 'N/A'}' | Commune: '{chosen_c or 'N/A'}'")
+            self.safe_log(f"   🌍 [RADAR] Menu React -> Wilaya: '{chosen_w or 'NON TROUVÉE'}' | Commune: '{chosen_c or 'NON TROUVÉE'}'")
+        else:
+            self.safe_log("   ⚠️ [RADAR] Aucune liste Wilaya/Commune détectée ou ouverte.")
 
-    def auto_fix_near_error(self, page, error_text):
-        """Auto-Fix: Cherche l'option manquante juste à côté/au-dessus du message d'erreur"""
-        js_fix = r"""
-        (errText) => {
-            const badWords = ['الولاية', 'البلدية', 'wilaya', 'commune', 'تأكيد', 'أطلب', 'شراء', 'commander', 'valider'];
+    def get_xray_diagnostic(self, page):
+        """Indique exactement quel champ/menu du formulaire est resté vide"""
+        js_diag = r"""
+        () => {
+            const issues = [];
             const isVisible = (el) => {
-                if (!el) return false;
                 const r = el.getBoundingClientRect();
                 const st = window.getComputedStyle(el);
-                return r.width > 8 && r.height > 8 && st.display !== 'none' && st.visibility !== 'hidden';
+                return r.width > 5 && r.height > 5 && st.display !== 'none' && st.visibility !== 'hidden';
             };
-            const allEls = Array.from(document.querySelectorAll('*'));
-            const errEl = allEls.reverse().find(el =>
-                isVisible(el) && el.children.length <= 2 && (el.innerText || '').includes(errText.slice(0, 15))
-            );
-            if (!errEl) return null;
-
-            let box = errEl.parentElement;
-            for (let lvl = 0; lvl < 4 && box; lvl++) {
-                // Chercher un select non choisi
-                const sels = box.querySelectorAll('select');
-                for (const s of sels) {
-                    if (isVisible(s) && s.options.length > 1 && (!s.value || s.selectedIndex === 0)) {
-                        s.selectedIndex = 1;
-                        s.dispatchEvent(new Event('change', { bubbles: true }));
-                        return 'Select: ' + s.options[1].text.slice(0, 30);
-                    }
+            document.querySelectorAll('select').forEach((s, i) => {
+                if (!isVisible(s)) return;
+                const opt = s.options[s.selectedIndex];
+                const txt = opt ? opt.text.trim().slice(0, 25) : 'VIDE';
+                issues.push('SELECT#' + (i+1) + '=' + txt + '(' + s.options.length + 'opts)');
+            });
+            document.querySelectorAll('button, [role="combobox"]').forEach(b => {
+                if (!isVisible(b) || b.closest('header, nav, footer')) return;
+                const t = (b.innerText || '').trim();
+                if (t && t.length < 40 && ['اختر', 'الولاية', 'البلدية', 'wilaya', 'commune', 'الخيار', 'اللون'].some(k => t.toLowerCase().includes(k))) {
+                    issues.push('BTN=[' + t + ']');
                 }
-                // Chercher une carte / bouton / radio non choisi dans cette section
-                const cands = box.querySelectorAll('button, label, [role="radio"], [class*="cursor-pointer"]');
-                for (const c of cands) {
-                    if (!isVisible(c) || c.contains(errEl)) continue;
-                    if (c.querySelector('input[type="tel"], input[type="text"]')) continue;
-                    const t = (c.innerText || '').trim();
-                    if (!t || t.length > 100) continue;
-                    if (badWords.some(w => t.toLowerCase().includes(w))) continue;
-                    c.scrollIntoView({ block: 'center' });
-                    c.click();
-                    return 'Option: ' + t.slice(0, 35);
-                }
-                box = box.parentElement;
-            }
-            return null;
+            });
+            return issues.slice(0, 5).join(' | ');
         }
         """
         try:
-            return page.evaluate(js_fix, error_text)
+            return page.evaluate(js_diag)
         except Exception:
-            return None
+            return ""
 
     def find_submit_button(self, page, primary_phone):
         btn_selectors = (
@@ -336,15 +438,13 @@ class StoreBot:
                 phone_y = box["y"]
 
         cands = page.locator(btn_selectors)
-        best_btn = None
         for idx in range(cands.count()):
             cand = cands.nth(idx)
             if cand.is_visible():
                 c_box = cand.bounding_box()
                 if not c_box or c_box["y"] >= (phone_y - 30):
-                    best_btn = cand
-                    break
-        return best_btn
+                    return cand
+        return None
 
     def evaluate_submission(self, page, url_avant, visible_avant, primary_phone, bad_posts):
         url_apres = page.url.split("#")[0].rstrip("/?")
@@ -375,31 +475,30 @@ class StoreBot:
         has_strict_success = any(w in nouveau_texte for w in strict_success_words)
         detected_errors = [l for l in new_lines if any(ek in l.lower() for ek in error_keywords)]
 
-        # Preuve réelle UNIQUEMENT (plus de faux positifs sur POST 200)
         if len(detected_errors) > 0:
-            return False, f"Message du site : '{detected_errors[0][:85]}'", detected_errors[0]
+            return False, f"Message du site : '{detected_errors[0][:85]}'"
         if len(bad_posts) > 0:
-            return False, f"Serveur a refusé (HTTP {bad_posts[0]['status']})", None
+            return False, f"Serveur a refusé (HTTP {bad_posts[0]['status']})"
         if url_changed:
-            return True, f"Redirection -> {url_apres}", None
+            return True, f"Redirection -> {url_apres}"
         if has_strict_success:
-            return True, "Confirmation officielle affichée à l'écran", None
+            return True, "Confirmation officielle affichée à l'écran"
         if not phone_still_visible and len(new_lines) > 0:
-            return True, f"Formulaire validé ({new_lines[0][:50]})", None
+            return True, f"Formulaire validé ({new_lines[0][:50]})"
 
-        return False, "Formulaire resté bloqué (aucune redirection ni confirmation)", None
+        return False, "Formulaire resté bloqué (aucune redirection ni confirmation)"
 
     def execute_stress_test(self, url, max_orders=5):
         users = self.get_user_data(max_orders)
         if not users:
             return
 
-        log(f"🚀 DÉMARRAGE DU SNIPER V5 (10-DIGITS + SMART OPTIONS + ZÉRO KADBA) SUR : {url}")
+        self.safe_log(f"🚀 DÉMARRAGE DU SNIPER V6 (DOM-DIFF WILAYA + SWATCHES + X-RAY) SUR : {url}")
 
         for i in range(max_orders):
             user = users[i]
-            log("-" * 50)
-            log(f"▶️ [COMMANDE {i+1}/{max_orders}] Analyse complète du formulaire...")
+            self.safe_log("-" * 50)
+            self.safe_log(f"▶️ [COMMANDE {i+1}/{max_orders}] Analyse complète du formulaire...")
 
             proxy_cfg = self.get_random_proxy()
 
@@ -450,7 +549,7 @@ class StoreBot:
                         page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
                         time.sleep(0.5)
 
-                    # 1. SÉLECTIONNER OFFRES / VARIANTES / LIVRAISON
+                    # 1. OFFRES / VARIANTES / COULEURS / LIVRAISON
                     self.select_variants_and_delivery(page)
 
                     # 2. NOM COMPLET
@@ -465,9 +564,9 @@ class StoreBot:
                             self.trigger_framework_events(inp)
                             filled_name = True
                     if filled_name:
-                        log(f"   👁️ [RADAR] Nom injecté : {user['nom']}")
+                        self.safe_log(f"   👁️ [RADAR] Nom injecté : {user['nom']}")
 
-                    # 3. TÉLÉPHONE (10 CHIFFRES EXACTEMENT, FRAPPE RÉELLE)
+                    # 3. TÉLÉPHONE (10 CHIFFRES EXACT)
                     phone_inputs = page.locator("input[type='tel'], input[placeholder*='هاتف' i], input[placeholder*='تليفون' i], input[placeholder*='رقم' i], input[name*='phone' i], input[name*='tel' i], input[id*='phone' i]")
                     filled_phone = False
                     primary_phone = None
@@ -484,13 +583,13 @@ class StoreBot:
                             self.trigger_framework_events(inp)
                             filled_phone = True
                     if filled_phone:
-                        log(f"   👁️ [RADAR] Tél injecté (10 chiffres) : {user['telephone']}")
+                        self.safe_log(f"   👁️ [RADAR] Tél injecté (10 chiffres) : {user['telephone']}")
 
-                    # 4. WILAYA & COMMUNE (Native + React Custom)
+                    # 4. WILAYA & COMMUNE (Native <select> OU DOM-Diff Custom React)
                     self.handle_wilaya_commune(page)
 
                     # 5. CHAMPS TEXTE RESTANTS (Adresse, sans toucher search/promo/readonly)
-                    skip_keywords = ["search", "recherche", "بحث", "coupon", "promo", "code", "كوبون", "تخفيض", "email", "mail"]
+                    skip_keywords = ["search", "recherche", "بحث", "coupon", "promo", "code", "كوبون", "تخفيض", "email", "mail", "الولاية", "البلدية", "wilaya", "commune"]
                     all_inputs = page.locator("input[type='text'], input:not([type]), textarea")
                     for j in range(all_inputs.count()):
                         try:
@@ -520,10 +619,10 @@ class StoreBot:
                         except Exception:
                             pass
 
-                    log("   ✅ [RADAR] Formulaire prêt.")
+                    self.safe_log("   ✅ [RADAR] Formulaire prêt.")
                     time.sleep(0.8)
 
-                    # 7. CLIC SUR LE VRAI BOUTON DE VALIDATION
+                    # 7. CLIC SUR LE BOUTON DE VALIDATION
                     submit_btn = self.find_submit_button(page, primary_phone)
 
                     if submit_btn is not None and submit_btn.is_visible():
@@ -538,37 +637,24 @@ class StoreBot:
                             submit_btn.click(timeout=5000)
                         except Exception:
                             submit_btn.evaluate("el => el.click()")
-                        log(f"   🖱️ Clic sur bouton '{btn_label}' effectué ! Vérification...")
+                        self.safe_log(f"   🖱️ Clic sur bouton '{btn_label}' effectué ! Vérification...")
 
                         time.sleep(6)
 
-                        ok, reason, err_text = self.evaluate_submission(page, url_avant, visible_avant, primary_phone, bad_posts)
-
-                        # 8. AUTO-FIX RETRY si le site signale une option manquante
-                        if not ok and err_text:
-                            fix_res = self.auto_fix_near_error(page, err_text)
-                            if fix_res:
-                                log(f"   🔧 [AUTO-FIX] Correction détectée ({fix_res}) -> 2ème tentative...")
-                                time.sleep(0.8)
-                                bad_posts.clear()
-                                submit_btn = self.find_submit_button(page, primary_phone)
-                                if submit_btn is not None and submit_btn.is_visible():
-                                    try:
-                                        submit_btn.click(timeout=5000)
-                                    except Exception:
-                                        submit_btn.evaluate("el => el.click()")
-                                    time.sleep(6)
-                                    ok, reason, err_text = self.evaluate_submission(page, url_avant, visible_avant, primary_phone, bad_posts)
+                        ok, reason = self.evaluate_submission(page, url_avant, visible_avant, primary_phone, bad_posts)
 
                         if ok:
-                            log(f"   🟢 [RÉSULTAT {i+1}/{max_orders}] : COMMANDE VALIDÉE 100% ! ({reason})")
+                            self.safe_log(f"   🟢 [RÉSULTAT {i+1}/{max_orders}] : COMMANDE VALIDÉE 100% ! ({reason})")
                         else:
-                            log(f"   🔴 [RÉSULTAT {i+1}/{max_orders}] : ÉCHEC — Commande MA FATETCH ({reason})")
+                            diag = self.get_xray_diagnostic(page)
+                            if diag:
+                                self.safe_log(f"   🔎 [X-RAY DIAG] {diag}")
+                            self.safe_log(f"   🔴 [RÉSULTAT {i+1}/{max_orders}] : ÉCHEC — Commande MA FATETCH ({reason})")
                     else:
-                        log("   🔴 [ERREUR] Bouton de validation introuvable sous le formulaire.")
+                        self.safe_log("   🔴 [ERREUR] Bouton de validation introuvable sous le formulaire.")
 
                 except Exception as e:
-                    log(f"   🔴 [ERREUR TECHNIQUE {i+1}/{max_orders}] : {str(e)}")
+                    self.safe_log(f"   🔴 [ERREUR TECHNIQUE {i+1}/{max_orders}] : {str(e)}")
                 finally:
                     try:
                         page.close()
@@ -578,10 +664,10 @@ class StoreBot:
                         pass
 
             if i < max_orders - 1:
-                log("   💤 Nettoyage RAM en cours... Pause 5s.")
+                self.safe_log("   💤 Nettoyage RAM en cours... Pause 5s.")
                 time.sleep(5)
 
-        log("🏁 TOUTES LES COMMANDES SONT TERMINÉES.")
+        self.safe_log("🏁 TOUTES LES COMMANDES SONT TERMINÉES.")
 
 if __name__ == "__main__":
     bot = StoreBot()
