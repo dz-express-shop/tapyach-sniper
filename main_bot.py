@@ -11,14 +11,17 @@ def log(message):
     print(message, flush=True)
 
 class StoreBot:
-    def __init__(self, csv_file="data.csv"):
+    def __init__(self, csv_file="data.csv", log_callback=None):
         self.csv_file = csv_file
+        self.log_callback = log_callback
 
     def safe_log(self, message):
-        """Nettoie le message avant envoi vers server.py (SSE JSON safe)"""
         clean_msg = str(message).replace("\\", "/").replace('"', "'").replace("\r", " ").replace("\n", " ").strip()
         if clean_msg:
-            log(clean_msg)
+            if self.log_callback:
+                self.log_callback(clean_msg)
+            else:
+                log(clean_msg)
 
     def get_random_proxy(self):
         try:
@@ -68,7 +71,6 @@ class StoreBot:
             pass
 
     def select_variants_and_delivery(self, page):
-        """Sélectionne offres, variantes texte, pastilles couleur/image et livraison"""
         js_code = r"""
         () => {
             const logs = [];
@@ -94,7 +96,7 @@ class StoreBot:
                 return badWords.some(w => t.includes(w));
             };
 
-            // 1. Radios (visibles ou cachés sr-only)
+            // 1. Radios
             const handledRadioNames = new Set();
             document.querySelectorAll('input[type="radio"]').forEach((rad, idx) => {
                 const name = rad.getAttribute('name') || ('rad_' + idx);
@@ -175,7 +177,7 @@ class StoreBot:
                 }
             }
 
-            // 3. Pastilles de couleur / variantes visuelles SANS texte (ex: ronds de couleur sous "اللون")
+            // 3. Pastilles couleur / swatches sans texte
             const colorHeaders = Array.from(document.querySelectorAll('label, p, span, h3, h4, div')).filter(el => {
                 if (!isVisible(el) || el.children.length > 2) return false;
                 const t = (el.innerText || '').trim().toLowerCase();
@@ -215,7 +217,6 @@ class StoreBot:
             pass
 
     def _pick_custom_dropdown(self, page, trigger_keywords, is_wilaya=True):
-        """Ouvre un menu déroulant React et clique UNIQUEMENT sur une NOUVELLE option apparue après le clic"""
         js_mark_and_open = r"""
         (keywords) => {
             const isVisible = (el) => {
@@ -224,14 +225,10 @@ class StoreBot:
                 const st = window.getComputedStyle(el);
                 return r.width > 20 && r.height > 15 && st.display !== 'none' && st.visibility !== 'hidden' && parseFloat(st.opacity) > 0;
             };
-
-            // Marquer tous les éléments déjà visibles AVANT d'ouvrir le menu
             document.querySelectorAll('*').forEach(el => {
                 if (isVisible(el)) el.setAttribute('data-sniper-old', '1');
                 else el.removeAttribute('data-sniper-old');
             });
-
-            // Trouver le vrai bouton / combobox / input de Wilaya ou Commune
             const candidates = Array.from(document.querySelectorAll('button, [role="combobox"], input, div[class*="cursor-pointer"], div[class*="select"]'));
             let best = null;
             for (const el of candidates) {
@@ -243,7 +240,6 @@ class StoreBot:
                 if (!txt || txt.length > 70) continue;
                 if (txt.includes('توصيل عبر') || txt.includes('تأكيد') || txt.includes('أطلب')) continue;
                 if (keywords.some(k => txt.includes(k))) {
-                    // Préférer un vrai bouton/combobox/input plutôt qu'un gros div
                     const r = el.getBoundingClientRect();
                     if (r.height <= 90) {
                         best = el;
@@ -277,7 +273,6 @@ class StoreBot:
                 'alger', 'batna', 'oran', 'setif', 'blida', 'constantine', 'adrar', 'chlef', 'bejaia', 'annaba'
             ];
 
-            // Chercher UNIQUEMENT les éléments nouvellement apparus OU dans un conteneur de listbox/popover
             const allNew = Array.from(document.querySelectorAll('*')).filter(el => {
                 if (!isVisible(el)) return false;
                 const tag = el.tagName.toLowerCase();
@@ -285,7 +280,6 @@ class StoreBot:
                 const isNew = !el.hasAttribute('data-sniper-old');
                 const inListbox = Boolean(el.closest('[role="listbox"], [role="menu"], [data-radix-popper-content-wrapper], [data-headlessui-state="open"]'));
                 if (!isNew && !inListbox) return false;
-                // Doit être une option feuille (peu d'enfants)
                 if (el.children.length > 3) return false;
                 const txt = (el.innerText || '').trim();
                 if (txt.length < 2 || txt.length > 55) return false;
@@ -294,11 +288,10 @@ class StoreBot:
                 return true;
             });
 
-            // Priorité 1 (Wilaya): correspond à une vraie wilaya algérienne (ou préfixe 01..58)
             if (isWilaya) {
                 const realWilaya = allNew.find(el => {
                     const t = (el.innerText || '').trim().toLowerCase();
-                    return wilayaHints.some(w => t.includes(w)) || /^(0?[1-9]|[1-5][0-8])\s*[-–.]/.test(t);
+                    return wilayaHints.some(w => t.includes(w)) || /^(0?[1-9]|[1-5][0-8])\s*[-–.·]/.test(t);
                 });
                 if (realWilaya) {
                     realWilaya.scrollIntoView({ block: 'center' });
@@ -307,7 +300,6 @@ class StoreBot:
                 }
             }
 
-            // Priorité 2: première option réelle dans [role="option"] ou liste nouvellement ouverte
             const roleOpt = allNew.find(el => el.getAttribute('role') === 'option' || el.tagName.toLowerCase() === 'li' || el.tagName.toLowerCase() === 'button');
             const chosen = roleOpt || allNew[0];
             if (chosen) {
@@ -333,8 +325,7 @@ class StoreBot:
         return None
 
     def handle_wilaya_commune(self, page):
-        """Gère tous les <select> natifs (Wilaya, Commune, Variantes) + Custom React Dropdowns"""
-        # A. Tous les <select> natifs (vérifie selectedIndex == 0 OU texte placeholder)
+        """Utilise le vrai select_option() Playwright (compatible React/Vue/Shopify) + Custom Dropdowns"""
         selected_native = []
         for _ in range(4):
             selects = page.locator("select")
@@ -353,27 +344,25 @@ class StoreBot:
                             idx <= 0 || !val || val === '0' || val === 'null' ||
                             ['اختر', 'الولاية', 'البلدية', 'choisir', 'select', 'wilaya', 'commune', '--'].some(k => txt.includes(k))
                         );
-                        return { count: s.options.length, isPlaceholder, currentIdx: idx };
-                    }""")
-                    if info["count"] > 1 and info["isPlaceholder"]:
-                        # Choisir la première option non-disabled après index 0
-                        chosen_text = sel.evaluate("""s => {
-                            for (let k = 1; k < s.options.length; k++) {
-                                const o = s.options[k];
-                                if (!o.disabled && o.value !== '') {
-                                    s.selectedIndex = k;
-                                    s.value = o.value;
-                                    s.dispatchEvent(new Event('input', { bubbles: true }));
-                                    s.dispatchEvent(new Event('change', { bubbles: true }));
-                                    return (o.text || o.value).trim().slice(0, 30);
-                                }
+                        let validIdx = -1;
+                        let validText = '';
+                        for (let k = 1; k < s.options.length; k++) {
+                            const o = s.options[k];
+                            if (!o.disabled && o.value !== '') {
+                                validIdx = k;
+                                validText = (o.text || o.value).trim().slice(0, 30);
+                                break;
                             }
-                            return null;
-                        }""")
-                        if chosen_text:
-                            selected_native.append(chosen_text)
-                            changed = True
-                            time.sleep(1.5)  # Laisser charger la liste suivante (ex: Communes)
+                        }
+                        return { isPlaceholder, validIdx, validText };
+                    }""")
+                    if info["isPlaceholder"] and info["validIdx"] > 0:
+                        sel.scroll_into_view_if_needed()
+                        sel.select_option(index=info["validIdx"])
+                        self.trigger_framework_events(sel)
+                        selected_native.append(info["validText"])
+                        changed = True
+                        time.sleep(1.5)
                 except Exception:
                     pass
             if not changed:
@@ -383,76 +372,63 @@ class StoreBot:
             self.safe_log(f"   🌍 [RADAR] Listes <select> choisies : {' -> '.join(selected_native)}")
             return
 
-        # B. Custom React Dropdowns (Méthode DOM-Diff exacte)
         chosen_w = self._pick_custom_dropdown(page, ["الولاية", "ولاية", "wilaya"], is_wilaya=True)
         chosen_c = self._pick_custom_dropdown(page, ["البلدية", "بلدية", "commune"], is_wilaya=False)
 
         if chosen_w or chosen_c:
             self.safe_log(f"   🌍 [RADAR] Menu React -> Wilaya: '{chosen_w or 'NON TROUVÉE'}' | Commune: '{chosen_c or 'NON TROUVÉE'}'")
-        else:
-            self.safe_log("   ⚠️ [RADAR] Aucune liste Wilaya/Commune détectée ou ouverte.")
-
-    def get_xray_diagnostic(self, page):
-        """Indique exactement quel champ/menu du formulaire est resté vide"""
-        js_diag = r"""
-        () => {
-            const issues = [];
-            const isVisible = (el) => {
-                const r = el.getBoundingClientRect();
-                const st = window.getComputedStyle(el);
-                return r.width > 5 && r.height > 5 && st.display !== 'none' && st.visibility !== 'hidden';
-            };
-            document.querySelectorAll('select').forEach((s, i) => {
-                if (!isVisible(s)) return;
-                const opt = s.options[s.selectedIndex];
-                const txt = opt ? opt.text.trim().slice(0, 25) : 'VIDE';
-                issues.push('SELECT#' + (i+1) + '=' + txt + '(' + s.options.length + 'opts)');
-            });
-            document.querySelectorAll('button, [role="combobox"]').forEach(b => {
-                if (!isVisible(b) || b.closest('header, nav, footer')) return;
-                const t = (b.innerText || '').trim();
-                if (t && t.length < 40 && ['اختر', 'الولاية', 'البلدية', 'wilaya', 'commune', 'الخيار', 'اللون'].some(k => t.toLowerCase().includes(k))) {
-                    issues.push('BTN=[' + t + ']');
-                }
-            });
-            return issues.slice(0, 5).join(' | ');
-        }
-        """
-        try:
-            return page.evaluate(js_diag)
-        except Exception:
-            return ""
 
     def find_submit_button(self, page, primary_phone):
-        btn_selectors = (
-            "button:has-text('تأكيد الطلب'), button:has-text('إتمام الطلب'), "
-            "button:has-text('شراء'), button:has-text('طلب'), button:has-text('أطلب'), "
-            "button:has-text('تأكيد'), button:has-text('Commander'), "
-            "button:has-text('Valider'), button:has-text('Acheter'), "
-            "button[type='submit'], input[type='submit']"
-        )
+        """Priorité stricte : 'تأكيد الطلب' / type='submit' AVANT 'أطلب الآن'"""
+        priority_tiers = [
+            "button:has-text('تأكيد الطلب'), button:has-text('إتمام الطلب'), button:has-text('إرسال الطلب'), button:has-text('تأكيد الشراء'), button:has-text('Confirmer la commande'), button:has-text('Valider la commande'), button[type='submit'], input[type='submit']",
+            "button:has-text('تأكيد'), button:has-text('إتمام'), button:has-text('شراء الآن'), button:has-text('Commander'), button:has-text('Valider'), button:has-text('Acheter')",
+            "button:has-text('شراء'), button:has-text('أطلب'), button:has-text('اطلب'), button:has-text('طلب')"
+        ]
         phone_y = 0
         if primary_phone is not None and primary_phone.count() > 0:
-            box = primary_phone.bounding_box()
-            if box:
-                phone_y = box["y"]
+            try:
+                box = primary_phone.bounding_box()
+                if box:
+                    phone_y = box["y"]
+            except Exception:
+                pass
 
-        cands = page.locator(btn_selectors)
-        for idx in range(cands.count()):
-            cand = cands.nth(idx)
-            if cand.is_visible():
-                c_box = cand.bounding_box()
-                if not c_box or c_box["y"] >= (phone_y - 30):
-                    return cand
+        for tier in priority_tiers:
+            cands = page.locator(tier)
+            for idx in range(cands.count()):
+                cand = cands.nth(idx)
+                try:
+                    if cand.is_visible():
+                        c_box = cand.bounding_box()
+                        if not c_box or c_box["y"] >= (phone_y - 30):
+                            return cand
+                except Exception:
+                    pass
         return None
 
     def evaluate_submission(self, page, url_avant, visible_avant, primary_phone, bad_posts):
+        try:
+            page.wait_for_load_state("domcontentloaded", timeout=5000)
+        except Exception:
+            pass
+
         url_apres = page.url.split("#")[0].rstrip("/?")
-        visible_apres_lines = [line.strip() for line in page.locator("body").inner_text().splitlines() if line.strip()]
+        url_changed = (url_apres != url_avant)
+
+        # Redirection directe vers une page de remerciement / commande confirmée
+        if url_changed:
+            return True, f"Redirection confirmée -> {url_apres}"
+
+        try:
+            visible_apres_lines = [line.strip() for line in page.locator("body").inner_text().splitlines() if line.strip()]
+        except Exception:
+            if page.url.split("#")[0].rstrip("/?") != url_avant:
+                return True, f"Redirection confirmée -> {page.url}"
+            return False, "Page inaccessible après le clic"
+
         new_lines = [l for l in visible_apres_lines if l.lower() not in visible_avant]
         nouveau_texte = " ".join([l.lower() for l in new_lines])
-
-        url_changed = (url_apres != url_avant)
 
         phone_still_visible = False
         try:
@@ -479,8 +455,6 @@ class StoreBot:
             return False, f"Message du site : '{detected_errors[0][:85]}'"
         if len(bad_posts) > 0:
             return False, f"Serveur a refusé (HTTP {bad_posts[0]['status']})"
-        if url_changed:
-            return True, f"Redirection -> {url_apres}"
         if has_strict_success:
             return True, "Confirmation officielle affichée à l'écran"
         if not phone_still_visible and len(new_lines) > 0:
@@ -493,7 +467,7 @@ class StoreBot:
         if not users:
             return
 
-        self.safe_log(f"🚀 DÉMARRAGE DU SNIPER V6 (DOM-DIFF WILAYA + SWATCHES + X-RAY) SUR : {url}")
+        self.safe_log(f"🚀 DÉMARRAGE DU SNIPER V7 (FINAL - PRIORITÉ BOUTON + ANTI-TIMEOUT) SUR : {url}")
 
         for i in range(max_orders):
             user = users[i]
@@ -549,7 +523,7 @@ class StoreBot:
                         page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
                         time.sleep(0.5)
 
-                    # 1. OFFRES / VARIANTES / COULEURS / LIVRAISON
+                    # 1. OFFRES / VARIANTES / LIVRAISON
                     self.select_variants_and_delivery(page)
 
                     # 2. NOM COMPLET
@@ -566,7 +540,7 @@ class StoreBot:
                     if filled_name:
                         self.safe_log(f"   👁️ [RADAR] Nom injecté : {user['nom']}")
 
-                    # 3. TÉLÉPHONE (10 CHIFFRES EXACT)
+                    # 3. TÉLÉPHONE (10 CHIFFRES)
                     phone_inputs = page.locator("input[type='tel'], input[placeholder*='هاتف' i], input[placeholder*='تليفون' i], input[placeholder*='رقم' i], input[name*='phone' i], input[name*='tel' i], input[id*='phone' i]")
                     filled_phone = False
                     primary_phone = None
@@ -585,10 +559,10 @@ class StoreBot:
                     if filled_phone:
                         self.safe_log(f"   👁️ [RADAR] Tél injecté (10 chiffres) : {user['telephone']}")
 
-                    # 4. WILAYA & COMMUNE (Native <select> OU DOM-Diff Custom React)
+                    # 4. WILAYA & COMMUNE
                     self.handle_wilaya_commune(page)
 
-                    # 5. CHAMPS TEXTE RESTANTS (Adresse, sans toucher search/promo/readonly)
+                    # 5. CHAMPS TEXTE RESTANTS (Adresse)
                     skip_keywords = ["search", "recherche", "بحث", "coupon", "promo", "code", "كوبون", "تخفيض", "email", "mail", "الولاية", "البلدية", "wilaya", "commune"]
                     all_inputs = page.locator("input[type='text'], input:not([type]), textarea")
                     for j in range(all_inputs.count()):
@@ -622,7 +596,7 @@ class StoreBot:
                     self.safe_log("   ✅ [RADAR] Formulaire prêt.")
                     time.sleep(0.8)
 
-                    # 7. CLIC SUR LE BOUTON DE VALIDATION
+                    # 7. CLIC SÉCURISÉ (SANS DOUBLE CLIC SUR PAGE THANK-YOU)
                     submit_btn = self.find_submit_button(page, primary_phone)
 
                     if submit_btn is not None and submit_btn.is_visible():
@@ -633,22 +607,30 @@ class StoreBot:
 
                         submit_btn.scroll_into_view_if_needed()
                         time.sleep(0.4)
+
                         try:
-                            submit_btn.click(timeout=5000)
+                            submit_btn.click(timeout=5000, no_wait_after=True)
                         except Exception:
-                            submit_btn.evaluate("el => el.click()")
+                            # Ne re-cliquer que si la page n'a PAS déjà navigué
+                            if page.url.split("#")[0].rstrip("/?") == url_avant:
+                                try:
+                                    submit_btn.evaluate("el => el.click()", timeout=5000)
+                                except Exception:
+                                    pass
+
                         self.safe_log(f"   🖱️ Clic sur bouton '{btn_label}' effectué ! Vérification...")
 
-                        time.sleep(6)
+                        # Attendre la redirection jusqu'à 8 secondes (sort immédiatement dès que l'URL change)
+                        for _ in range(16):
+                            if page.url.split("#")[0].rstrip("/?") != url_avant:
+                                break
+                            time.sleep(0.5)
 
                         ok, reason = self.evaluate_submission(page, url_avant, visible_avant, primary_phone, bad_posts)
 
                         if ok:
                             self.safe_log(f"   🟢 [RÉSULTAT {i+1}/{max_orders}] : COMMANDE VALIDÉE 100% ! ({reason})")
                         else:
-                            diag = self.get_xray_diagnostic(page)
-                            if diag:
-                                self.safe_log(f"   🔎 [X-RAY DIAG] {diag}")
                             self.safe_log(f"   🔴 [RÉSULTAT {i+1}/{max_orders}] : ÉCHEC — Commande MA FATETCH ({reason})")
                     else:
                         self.safe_log("   🔴 [ERREUR] Bouton de validation introuvable sous le formulaire.")
@@ -671,4 +653,4 @@ class StoreBot:
 
 if __name__ == "__main__":
     bot = StoreBot()
-    bot.execute_stress_test("https://matrixecom.store/lp/lp-eae78876", max_orders=1)
+    bot.execute_stress_test("https://matrixecom.store/lp/lp-3f3b2ce1", max_orders=1)
