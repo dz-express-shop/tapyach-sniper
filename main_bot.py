@@ -8,7 +8,10 @@ import time
 import random
 
 def log(message):
-    print(message, flush=True)
+    # Eviter les guillemets doubles et retours a la ligne pour le flux SSE
+    clean_msg = str(message).replace('"', "'").replace("\n", " ").strip()
+    if clean_msg:
+        print(clean_msg, flush=True)
 
 class StoreBot:
     def __init__(self, csv_file="data.csv"):
@@ -24,7 +27,7 @@ class StoreBot:
             users.append({
                 "nom": nom_complet,
                 "telephone": f"055{random.randint(1000000, 9999999)}",
-                "adresse_generique": f"Cite Test {random.randint(1, 100)}, Alger"
+                "adresse_generique": f"Cite Test {random.randint(1, 99)}"
             })
         return users
 
@@ -33,7 +36,7 @@ class StoreBot:
         if not users:
             return
 
-        log(f"\n🚀 DÉMARRAGE DU BOT (STEALTH CLOUD - ISOLATION TOTALE) SUR : {url}")
+        log(f"🚀 DÉMARRAGE DU BOT (VÉRIFICATION RÉELLE) SUR : {url}")
 
         for i in range(max_orders):
             user = users[i]
@@ -65,56 +68,103 @@ class StoreBot:
                 page = context.new_page()
                 page.route("**/*", lambda route: route.abort() if route.request.resource_type in ["image", "media", "font"] else route.continue_())
 
+                # Espion reseau pour verifier si une vraie requete POST est envoyee
+                post_events = []
+                ignored_domains = ["google-analytics", "facebook", "tiktok", "clarity", "hotjar", "doubleclick", "snapchat"]
+
+                def on_response(response):
+                    try:
+                        if response.request.method == "POST":
+                            req_url = response.url.lower()
+                            if not any(d in req_url for d in ignored_domains):
+                                post_events.append({"url": response.url, "status": response.status})
+                    except:
+                        pass
+
+                page.on("response", on_response)
+
                 try:
                     page.goto(url, wait_until="domcontentloaded", timeout=45000)
-                    time.sleep(2)
+                    time.sleep(2.5)
 
                     for _ in range(3):
                         page.evaluate("window.scrollTo(0, document.body.scrollHeight)")
-                        time.sleep(random.uniform(0.5, 1.0))
+                        time.sleep(0.6)
 
-                    # 1. NOM
-                    name_input = page.locator("input[name*='name' i], input[placeholder*='اسم' i], input[placeholder*='nom' i]").first
-                    if name_input.count() > 0:
-                        name_input.scroll_into_view_if_needed()
-                        name_input.fill(user["nom"])
+                    # 1. NOM COMPLET
+                    name_inputs = page.locator("input[name*='name' i], input[name*='nom' i], input[id*='name' i], input[placeholder*='اسم' i], input[placeholder*='nom' i]")
+                    filled_name = False
+                    for idx in range(name_inputs.count()):
+                        inp = name_inputs.nth(idx)
+                        if inp.is_visible():
+                            inp.scroll_into_view_if_needed()
+                            inp.fill(user["nom"])
+                            filled_name = True
+                    if filled_name:
                         log(f"   👁️ [RADAR] Nom injecté : {user['nom']}")
 
-                    # 2. TÉLÉPHONE
-                    phone_input = page.locator("input[type='tel'], input[placeholder*='هاتف' i], input[placeholder*='تليفون' i], input[name*='phone' i], input[id*='phone' i]").first
-                    if phone_input.count() > 0:
-                        phone_input.scroll_into_view_if_needed()
-                        phone_input.evaluate("el => el.value = ''")
-                        phone_input.click()
-                        phone_input.press_sequentially(user["telephone"], delay=100)
-                        phone_input.blur()
+                    # 2. TÉLÉPHONE (Remplir tous les champs téléphone visibles)
+                    phone_inputs = page.locator("input[type='tel'], input[placeholder*='هاتف' i], input[placeholder*='تليفون' i], input[placeholder*='رقم' i], input[name*='phone' i], input[name*='tel' i], input[id*='phone' i]")
+                    filled_phone = False
+                    for idx in range(phone_inputs.count()):
+                        inp = phone_inputs.nth(idx)
+                        if inp.is_visible():
+                            inp.scroll_into_view_if_needed()
+                            inp.click()
+                            inp.fill(user["telephone"])
+                            inp.blur()
+                            filled_phone = True
+                    if filled_phone:
                         log(f"   👁️ [RADAR] Tél injecté : {user['telephone']}")
 
-                    # 3. CHAMPS TEXTE & LISTES (WILAYA / COMMUNE)
-                    all_inputs = page.locator("input[type='text'], input:not([type]), textarea")
-                    for j in range(all_inputs.count()):
-                        try:
-                            inp = all_inputs.nth(j)
-                            if inp.is_visible() and not inp.input_value():
-                                inp.scroll_into_view_if_needed()
-                                inp.fill(user["adresse_generique"])
-                        except:
-                            pass
-
+                    # 3. LISTES DÉROULANTES (WILAYA -> COMMUNE)
                     all_selects = page.locator("select")
                     for j in range(all_selects.count()):
                         try:
                             sel = all_selects.nth(j)
                             if sel.is_visible():
-                                sel.select_option(index=1)
-                                time.sleep(0.6)
+                                sel.scroll_into_view_if_needed()
+                                opt_count = sel.locator("option").count()
+                                if opt_count > 1:
+                                    sel.select_option(index=1)
+                                    # Attendre le chargement des communes apres choix de la wilaya
+                                    time.sleep(1.5)
+                        except:
+                            pass
+
+                    # 4. CHAMPS ADRESSE / TEXTE RESTANTS (Sans toucher search ni promo)
+                    skip_keywords = ["search", "recherche", "بحث", "coupon", "promo", "code", "كوبون", "تخفيض", "email", "mail"]
+                    all_inputs = page.locator("input[type='text'], input:not([type]), textarea")
+                    for j in range(all_inputs.count()):
+                        try:
+                            inp = all_inputs.nth(j)
+                            if inp.is_visible() and not inp.input_value():
+                                attrs = (
+                                    (inp.get_attribute("name") or "") + " " +
+                                    (inp.get_attribute("id") or "") + " " +
+                                    (inp.get_attribute("placeholder") or "")
+                                ).lower()
+                                if any(k in attrs for k in skip_keywords):
+                                    continue
+                                inp.scroll_into_view_if_needed()
+                                inp.fill(user["adresse_generique"])
+                        except:
+                            pass
+
+                    # 5. COCHER LES CASES OBLIGATOIRES (ex: serment d'honnetete)
+                    checkboxes = page.locator("input[type='checkbox']")
+                    for j in range(checkboxes.count()):
+                        try:
+                            cb = checkboxes.nth(j)
+                            if cb.is_visible() and not cb.is_checked():
+                                cb.check(force=True)
                         except:
                             pass
 
                     log("   ✅ [RADAR] Formulaire rempli avec succès.")
                     time.sleep(1)
 
-                    # 4. CLIC FINAL (Trouver le vrai bouton VISIBLE)
+                    # 6. TROUVER LE VRAI BOUTON VISIBLE DU FORMULAIRE
                     btn_selectors = (
                         "button:has-text('شراء'), button:has-text('طلب'), button:has-text('أطلب'), "
                         "button:has-text('تأكيد'), button:has-text('إتمام'), button:has-text('Commander'), "
@@ -123,8 +173,7 @@ class StoreBot:
                     )
                     submit_btn = None
 
-                    # Chercher d'abord dans le même formulaire que le téléphone ou le nom
-                    anchor = phone_input if phone_input.count() > 0 else name_input
+                    anchor = phone_inputs.first if phone_inputs.count() > 0 else name_inputs.first
                     if anchor.count() > 0:
                         parent_form = anchor.locator("xpath=ancestor::form").first
                         if parent_form.count() > 0:
@@ -140,7 +189,6 @@ class StoreBot:
                                         submit_btn = all_form_btns.nth(idx)
                                         break
 
-                    # Sinon chercher n'importe quel bouton de commande visible sur la page
                     if submit_btn is None:
                         candidates = page.locator(btn_selectors)
                         for idx in range(candidates.count()):
@@ -149,29 +197,50 @@ class StoreBot:
                                 break
 
                     if submit_btn is not None and submit_btn.is_visible():
+                        # Capturer l'etat AVANT le clic
+                        url_avant = page.url.split("#")[0].rstrip("?")
+                        visible_avant = set(line.strip().lower() for line in page.locator("body").inner_text().splitlines() if line.strip())
+                        post_events.clear()
+
                         submit_btn.scroll_into_view_if_needed()
                         time.sleep(0.5)
                         try:
                             submit_btn.click(timeout=5000)
                         except:
                             submit_btn.evaluate("el => el.click()")
-                        log("   🖱️ Clic effectué !")
+                        log("   🖱️ Clic effectué ! Vérification de l'envoi...")
 
-                        time.sleep(8)
+                        time.sleep(7)
 
-                        url_apres = page.url
-                        page_text = page.content().lower()
+                        # Capturer l'etat APRES le clic (uniquement le texte VISIBLE)
+                        url_apres = page.url.split("#")[0].rstrip("?")
+                        visible_apres_lines = [line.strip() for line in page.locator("body").inner_text().splitlines() if line.strip()]
+                        nouveau_texte_visible = " ".join([l.lower() for l in visible_apres_lines if l.lower() not in visible_avant])
 
-                        success_words = ["thank", "شكرا", "merci", "success", "استلام", "تسجيل", "بنجاح", "votre commande"]
-                        if url_apres != url or any(w in url_apres.lower() or w in page_text for w in success_words):
-                            log(f"   🟢 [RÉSULTAT {i+1}] : COMMANDE VALIDÉE ET ENVOYÉE 100% !")
+                        url_changed = (url_apres != url_avant)
+                        success_words = [
+                            "شكرا", "شكراً", "تم استلام", "تم تسجيل", "بنجاح",
+                            "merci", "votre commande", "commande enregistrée", "commande confirmée",
+                            "order received", "order confirmed", "thank you"
+                        ]
+                        new_success_visible = any(w in nouveau_texte_visible for w in success_words)
+                        ok_posts = [p for p in post_events if 200 <= p["status"] < 300]
+                        bad_posts = [p for p in post_events if p["status"] >= 400]
+
+                        if url_changed or new_success_visible or (len(ok_posts) > 0 and len(bad_posts) == 0):
+                            log(f"   🟢 [RÉSULTAT {i+1}/{max_orders}] : COMMANDE VALIDÉE ET ENVOYÉE 100% !")
                         else:
-                            log(f"   🔴 [RÉSULTAT {i+1}] : ÉCHEC. L'URL n'a pas bougé.")
+                            if len(bad_posts) > 0:
+                                log(f"   🔴 [RÉSULTAT {i+1}/{max_orders}] : ÉCHEC — Commande MA FATETCH (Serveur a refusé: HTTP {bad_posts[0]['status']}).")
+                            elif len(post_events) == 0:
+                                log(f"   🔴 [RÉSULTAT {i+1}/{max_orders}] : ÉCHEC — Commande MA FATETCH (Formulaire bloqué avant l'envoi, champ manquant ou invalide).")
+                            else:
+                                log(f"   🔴 [RÉSULTAT {i+1}/{max_orders}] : ÉCHEC — Commande MA FATETCH (Aucune confirmation visible reçue).")
                     else:
                         log(f"   🔴 [ERREUR] Bouton invisible.")
 
                 except Exception as e:
-                    log(f"   🔴 [ERREUR TECHNIQUE {i+1}] : {str(e)}")
+                    log(f"   🔴 [ERREUR TECHNIQUE {i+1}/{max_orders}] : {str(e)}")
                 finally:
                     try:
                         page.close()
@@ -184,8 +253,8 @@ class StoreBot:
                 log(f"   💤 Nettoyage RAM en cours... Pause 5s.")
                 time.sleep(5)
 
-        log("\n🏁 TOUTES LES COMMANDES SONT TERMINÉES.")
+        log("🏁 TOUTES LES COMMANDES SONT TERMINÉES.")
 
 if __name__ == "__main__":
     bot = StoreBot()
-    bot.execute_stress_test("https://twqk1h-m8.myshopify.com/products/al-cantara-original-1-premiere-choi", max_orders=1)
+    bot.execute_stress_test("https://matrixecom.store/lp/lp-eae78876", max_orders=1)
