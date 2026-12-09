@@ -1052,3 +1052,103 @@ function OrdersOMSModule({
             className="px-3.5 py-2 rounded-xl bg-red-500/10 hover:bg-red-500/20 disabled:opacity-30 border border-red-500/20 text-xs font-bold text-red-400 flex items-center gap-2 transition-colors"
           >
             <Trash2 size={1
+<Trash2 size="{14}"/> Réinitialiser
+        </button>
+      </div>
+    </motion.div>
+  );
+}
+
+// ==========================================
+// UI HELPERS
+// ==========================================
+function NavItem({
+  icon,
+  text,
+  active,
+  onClick,
+  badge,
+  count,
+}: {
+  icon: React.ReactNode;
+  text: string;
+  active: boolean;
+  onClick: () => void;
+  badge?: string;
+  count?: number;
+}) {
+  return (
+    <div
+      onClick={onClick}
+      className={`flex items-center justify-between px-4 py-3 rounded-xl cursor-pointer transition-all duration-200 ${
+        active
+          ? "bg-orange-600/10 text-orange-500 border border-orange-500/25 shadow-inner"
+          : "text-zinc-400 hover:text-white hover:bg-white/5 border border-transparent"
+      }`}
+    >
+      <div className="flex items-center gap-3">
+        {icon}
+        <span className="font-bold tracking-wide">{text}</span>
+      </div>
+      {badge && (
+        <span className="text-[9px] font-black px-1.5 py-0.5 rounded bg-orange-500/20 text-orange-400">
+          {badge}
+        </span>
+      )}
+      {count !== undefined && (
+        <span className="text-[10px] font-mono font-bold px-2 py-0.5 rounded-full bg-white/10 text-zinc-300">
+          {count}
+        </span>
+      )}
+    </div>
+  );
+}
+
+function MobileNavBtn({
+  icon,
+  label,
+  active,
+  onClick,
+}: {
+  icon: React.ReactNode;
+  label: string;
+  active: boolean;
+  onClick: () => void;
+}) {
+  return (
+    <button
+      onClick={onClick}
+      className={`flex flex-col items-center gap-1 px-3 py-1 rounded-lg transition-colors ${
+        active ? "text-orange-500" : "text-zinc-500"
+      }`}
+    >
+      {icon}
+      <span className="text-[10px] font-bold">{label}</span>
+    </button>
+  );
+}
+
+function KPICard({
+  title,
+  value,
+  icon,
+  sub,
+}: {
+  title: string;
+  value: string;
+  icon: React.ReactNode;
+  sub: string;
+}) {
+  return (
+    <div className="bg-[#0a0a0a] border border-white/5 rounded-2xl p-5 shadow-xl hover:border-orange-500/30 transition-colors">
+      <div className="flex justify-between items-start mb-4">
+        <div className="p-2.5 bg-white/5 rounded-xl border border-white/5">{icon}</div>
+        <span className="text-[11px] font-bold text-zinc-500">{sub}</span>
+      </div>
+      <p className="text-[11px] font-bold text-zinc-500 uppercase tracking-widest mb-1">
+        {title}
+      </p>
+      <h3 className="text-3xl font-black text-white">{value}</h3>
+    </div>
+  );
+}
